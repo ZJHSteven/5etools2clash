@@ -21,6 +21,7 @@ export interface FiveEMonster {
   ac?: number | Array<number | { ac: number }>
   hp?: { average?: number; formula?: string }
   speed?: Record<string, number>
+  initiative?: { bonus?: number; proficiency?: number }
   str?: number; dex?: number; con?: number; int?: number; wis?: number; cha?: number
   save?: Record<string, string | number>
   skill?: Record<string, string | number>
@@ -33,9 +34,12 @@ export interface FiveEMonster {
   immune?: Array<string | { special: string }>
   conditionImmune?: string[]
   action?: Array<FiveEAction>
+  bonus?: Array<FiveEAction>
   trait?: Array<FiveEAction>
   reaction?: Array<FiveEAction>
   legendary?: Array<FiveEAction>
+  spellcasting?: Array<FiveESpellcasting>
+  innateSpellcasting?: Array<FiveESpellcasting>
 }
 
 export interface FiveEAction {
@@ -49,6 +53,17 @@ export interface FiveEEntry {
   name?: string
   entries?: Array<string | FiveEEntry>
   items?: Array<string | FiveEEntry>
+}
+
+export interface FiveESpellcasting {
+  name?: string
+  headerEntries?: Array<string | FiveEEntry>
+  footerEntries?: Array<string | FiveEEntry>
+  ability?: string
+  spells?: Record<string, { spells: string[]; slots?: number }>
+  daily?: Record<string, string[]>
+  will?: string[]
+  rest?: Array<{ rest: string; spells: string[] }>
 }
 
 // ----------- 基础工具函数 -----------
@@ -261,6 +276,13 @@ export interface ClashStatBlock {
   standardActions: Array<{ name: string; desc: string }>
   bonusActionsLegendaryDescription?: string
   legendaryActionsSpecialAbilitiesSpellActionsReactionsSpellList?: Array<unknown>
+  specialAbilities?: Array<{ name: string; desc: string }>
+  legendaryActions?: Array<{ name: string; desc: string }>
+  legendaryDescription?: string
+  reactions?: Array<{ name: string; desc: string }>
+  bonusActions?: Array<{ name: string; desc: string }>
+  spellActions?: Array<{ name: string; desc: string }>
+  spellList?: string[]
 }
 
 /**
@@ -356,6 +378,96 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
     .filter(Boolean)
     .join('\n\n')
 
+  // 先默认用 DEX 调整值算先攻，若 5etools 提供 initiative.bonus 则覆盖
+  const initDefault = abilityMod(dex)
+  const initiativeOverride = monster.initiative?.bonus
+  const initiative = Number.isFinite(initiativeOverride) ? initiativeOverride! : initDefault
+
+  // 传奇动作卡片、反应、特性、奖励动作
+  const specialAbilities = ensureArray(monster.trait).map((item) => ({
+    name: item.name || item.ENG_name || '未命名特性',
+    desc: convertTagsToClash(flattenEntries(item.entries)),
+  }))
+
+  const legendaryActions = ensureArray(monster.legendary).map((item) => ({
+    name: item.name || item.ENG_name || '未命名传奇动作',
+    desc: convertTagsToClash(flattenEntries(item.entries)),
+  }))
+
+  const reactions = ensureArray(monster.reaction).map((item) => ({
+    name: item.name || item.ENG_name || '未命名反应',
+    desc: convertTagsToClash(flattenEntries(item.entries)),
+  }))
+
+  const bonusActions = ensureArray(monster.bonus).map((item) => ({
+    name: item.name || item.ENG_name || '未命名额外动作',
+    desc: convertTagsToClash(flattenEntries(item.entries)),
+  }))
+
+  // 施法块：将 spellcasting / innateSpellcasting 都摊平成 spellActions
+  const collectSpellActions = (blocks?: Array<FiveESpellcasting>) => {
+    const actions: Array<{ name: string; desc: string }> = []
+    const spellNames: string[] = []
+
+    ensureArray(blocks).forEach((sc) => {
+      const header = flattenEntries(sc.headerEntries)
+      if (header) {
+        actions.push({ name: sc.name || '施法', desc: convertTagsToClash(header) })
+      }
+
+      // 环位施法：sc.spells 的键为环位数字（"0" 为戏法）
+      if (sc.spells) {
+        Object.entries(sc.spells).forEach(([level, info]) => {
+          const levelLabel = level === '0' ? '0 环戏法' : `${level} 环`
+          const line = `${levelLabel}${info.slots ? `（${info.slots} 环位）` : ''}：${info.spells.join('，')}`
+          actions.push({ name: levelLabel, desc: line })
+          spellNames.push(...info.spells)
+        })
+      }
+
+      // 每日次数型
+      if (sc.daily) {
+        Object.entries(sc.daily).forEach(([freq, spells]) => {
+          const line = `${freq}：${spells.join('，')}`
+          actions.push({ name: `${freq} / 日`, desc: line })
+          spellNames.push(...spells)
+        })
+      }
+
+      // 任意施展（at will）
+      if (sc.will && sc.will.length) {
+        actions.push({ name: '随意施展', desc: sc.will.join('，') })
+        spellNames.push(...sc.will)
+      }
+
+      // 休息后可用
+      if (sc.rest) {
+        sc.rest.forEach((r) => {
+          const line = `${r.rest} 恢复：${r.spells.join('，')}`
+          actions.push({ name: `${r.rest} 恢复`, desc: line })
+          spellNames.push(...r.spells)
+        })
+      }
+
+      const footer = flattenEntries(sc.footerEntries)
+      if (footer) {
+        actions.push({ name: `${sc.name || '施法'}补充`, desc: convertTagsToClash(footer) })
+      }
+    })
+
+    return { actions, spellNames }
+  }
+
+  const { actions: spellActionsBlocks, spellNames: spellNamesA } = collectSpellActions(monster.spellcasting)
+  const { actions: innateActionsBlocks, spellNames: spellNamesB } = collectSpellActions(monster.innateSpellcasting)
+  const spellActions = [...spellActionsBlocks, ...innateActionsBlocks]
+  const spellList = Array.from(new Set([...spellNamesA, ...spellNamesB]))
+
+  const legendaryDescription =
+    legendaryActions.length > 0
+      ? '传奇动作：可在其他生物回合结束时使用，每回合最多 3 次（除非条目另有说明）。'
+      : ''
+
   return {
     id: '',
     tokenId: '',
@@ -365,7 +477,7 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
     unitDesc: monster.page ? `来源：${monster.source ?? '未知来源'} p.${monster.page}` : monster.source ?? '',
     unitType: type,
     unitSize: mapSize(size),
-    initiative: abilityMod(dex),
+    initiative,
     currentHP: maxHP,
     maxHP,
     hitDice: formula,
@@ -398,8 +510,16 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
     speedBurrow: (monster.speed ?? {}).burrow ?? 0,
     speedSwim: (monster.speed ?? {}).swim ?? 0,
     standardActions,
+    // 兼容旧方案：保留汇总文本便于查阅原文
     bonusActionsLegendaryDescription: extraText,
     legendaryActionsSpecialAbilitiesSpellActionsReactionsSpellList: [],
+    specialAbilities,
+    legendaryActions,
+    legendaryDescription,
+    reactions,
+    bonusActions,
+    spellActions,
+    spellList,
   }
 }
 

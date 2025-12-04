@@ -3,6 +3,7 @@
 ## 2025-12-04 本次更新
 - 新增 `src/converter.ts`：实现 5etools 怪物 JSON → Clash StatBlock 的通用转换逻辑（字段映射、标签转骰子、宽容解析）。
 - 重写前端界面（`src/App.tsx`、`src/App.css`、`src/index.css`）：提供左右双栏粘贴/转换/复制的简约深色 UI，并内置示例输入。
+- 扩展转换覆盖：特性/传奇动作/反应/奖励动作映射到 Clash 对应字段；施法与天生施法拆分到 `spellActions` 与 `spellList`；保留汇总文本；先攻可接受 5etools initiative 覆盖。
 
 ## 协作约定
 - 所有代码与注释保持中文、教学化，函数头需写明输入/输出/核心思路。
