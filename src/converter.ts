@@ -5,7 +5,8 @@
  * 1. 提供纯函数式转换，方便前端直接调用；
  * 2. 处理 5etools 常见字段结构（字符串 / 数组 / 对象的混搭）；
  * 3. 宽容解析：未知标签与字段也不会报错，保证至少可读；
- * 4. 尽量把 {@hit}/{@damage} 等标签转成 Clash 可点击的骰子语法。
+ * 4. 尽量把 {@hit}/{@damage} 等标签转成 Clash 可点击的骰子语法；
+ * 5. 为阵营（alignment）与生物种类（creature type）建立“权威名词表”，输出中文友好文本。
  */
 
 // ----------- 类型声明（简化版）-----------
@@ -16,7 +17,7 @@ export interface FiveEMonster {
   source?: string
   page?: number
   size?: string | string[]
-  type?: string | { type: string }
+  type?: string | { type: string; tags?: string[] }
   alignment?: string | string[]
   ac?: number | Array<number | { ac: number }>
   hp?: { average?: number; formula?: string }
@@ -40,6 +41,82 @@ export interface FiveEMonster {
   legendary?: Array<FiveEAction>
   spellcasting?: Array<FiveESpellcasting>
   innateSpellcasting?: Array<FiveESpellcasting>
+}
+
+// ----------- 权威名词表：阵营与生物种类 -----------
+
+/**
+ * 阵营轴向英文映射表：L/N/C、G/N/E、特殊值 U(无阵营)/A(任何阵营)。
+ * 说明：5etools 怪物的 alignment 通常是字母数组，例如 ["L","G"]；
+ * 本表用来把轴向字母转换为标准英文单词，再配合中文表组成完整译名。
+ */
+const ALIGN_CODE_TO_EN: Record<string, string> = {
+  L: 'Lawful',
+  N: 'Neutral',
+  C: 'Chaotic',
+  G: 'Good',
+  E: 'Evil',
+  U: 'Unaligned',
+  A: 'Any alignment',
+}
+
+/**
+ * 阵营英文 -> 中文映射表：采用 5e 中文圈主流译名，便于玩家直观理解。
+ * Neutral 单独给“绝对中立”以区别守序/混乱轴上的中立。
+ */
+const ALIGN_EN_TO_ZH: Record<string, string> = {
+  Lawful: '守序',
+  Neutral: '绝对中立',
+  Chaotic: '混乱',
+  Good: '善良',
+  Evil: '邪恶',
+  'Unaligned': '无阵营',
+  'Any alignment': '任何阵营',
+}
+
+/**
+ * 14 类官方生物种类英文 -> 中文映射表；
+ * 译名取自 5e 中文资料的常用翻译，保证查卡时不会出现生僻词。
+ */
+const CREATURE_TYPE_EN_TO_ZH: Record<string, string> = {
+  aberration: '异怪',
+  beast: '野兽',
+  celestial: '天界生物',
+  construct: '构装生物',
+  dragon: '龙类',
+  elemental: '元素生物',
+  fey: '精类',
+  fiend: '邪魔',
+  giant: '巨人',
+  humanoid: '类人生物',
+  monstrosity: '怪兽',
+  ooze: '泥怪',
+  plant: '植物',
+  undead: '不死生物',
+}
+
+/**
+ * 常见子标签翻译表：用于 type.tags，例如 humanoid 的种族标签、fiend 的子类。
+ * 体量可随遇到的新标签逐步扩充；未命中时会保留英文以保证信息完整。
+ */
+const CREATURE_TAG_EN_TO_ZH: Record<string, string> = {
+  human: '人类',
+  elf: '精灵',
+  dwarf: '矮人',
+  halfling: '半身人',
+  gnome: '侏儒',
+  orc: '兽人',
+  goblinoid: '地精类',
+  tiefling: '提夫林',
+  dragonborn: '龙裔',
+  demon: '恶魔',
+  devil: '魔鬼',
+  yugoloth: '尤戈罗斯',
+  undead: '不死族',
+  giant: '巨人族',
+  kobold: '狗头人',
+  lizardfolk: '蜥蜴人',
+  aarakocra: '阿拉科克拉',
 }
 
 export interface FiveEAction {
@@ -136,26 +213,88 @@ const mapSkillName = (name: string): string => {
   const key = name.toLowerCase()
   return table[key] ?? name
 }
+/**
+ * 解析 5etools 的 alignment 字段：接受字符串或字母数组，输出中英文组合。
+ * - 输入例子：["L","G"]、["N"]、"Chaotic Evil"；
+ * - 优先识别字母编码，其次尝试从英文单词首字母提取编码，最后兜底返回原文；
+ * - 返回对象同时给出英文与中文，便于以后需要英文原文时复用。
+ */
+const mapAlignment = (
+  value?: string | string[],
+): { zh: string; en: string; raw: string } => {
+  const raw = Array.isArray(value) ? value.join(',') : value ?? ''
 
-/** 阵营代码转中文，未知则直接回传原文本。 */
-const mapAlignment = (value?: string | string[]): string => {
-  const key = Array.isArray(value) ? value.join(',') : value ?? ''
-  const table: Record<string, string> = {
-    'L,G': '守序 善良',
-    'N,G': '中立 善良',
-    G: '中立 善良',
-    'C,G': '混乱 善良',
-    'L,N': '守序 中立',
-    L: '守序 中立',
-    N: '绝对 中立',
-    'C,N': '混乱 中立',
-    C: '混乱 中立',
-    'L,E': '守序 邪恶',
-    'N,E': '中立 邪恶',
-    'C,E': '混乱 邪恶',
-    U: '无阵营',
+  // 1) 先把输入规范成大写编码数组；如果是英文句子则从首字母推导。
+  const normalize = (): string[] => {
+    // 字母数组：直接转成大写，保持顺序
+    if (Array.isArray(value)) return value.map((v) => v.toString().trim().toUpperCase())
+    // 英文字符串：提取每个单词首字母（如 "Lawful Good" -> ["L","G"]）
+    if (typeof value === 'string' && value.trim()) {
+      const letters = value
+        .replace(/[^a-z]/gi, ' ')
+        .trim()
+        .split(/\s+/)
+        .map((w) => w[0]?.toUpperCase())
+        .filter(Boolean)
+      if (letters.length) return letters
+    }
+    return []
   }
-  return table[key] ?? (typeof value === 'string' ? value : key)
+
+  const codes = normalize()
+
+  // 2) 特殊值先返回（U/A/N 单轴）。
+  if (codes.length === 1) {
+    const code = codes[0]
+    const en = ALIGN_CODE_TO_EN[code]
+    if (en) {
+      const zh = ALIGN_EN_TO_ZH[en] ?? en
+      return { zh, en, raw }
+    }
+  }
+
+  // 3) 标准两轴组合：秩序轴(L/N/C) + 善恶轴(G/N/E)。
+  if (codes.length >= 2) {
+    const [axis1, axis2] = codes // 仅取前两位，5e 阵营固定两轴
+    const enWords = [ALIGN_CODE_TO_EN[axis1], ALIGN_CODE_TO_EN[axis2]].filter(Boolean) as string[]
+    if (enWords.length === 2) {
+      const zhWords = enWords.map((w) => ALIGN_EN_TO_ZH[w] ?? w)
+      return { zh: zhWords.join(''), en: enWords.join(' '), raw }
+    }
+  }
+
+  // 4) 单轴 N 但用户只给了 N/G/E 之一的情况。
+  if (codes.length === 1 && codes[0] === 'N') {
+    return { zh: ALIGN_EN_TO_ZH.Neutral, en: ALIGN_CODE_TO_EN.N, raw }
+  }
+
+  // 5) 兜底：原样返回，避免信息丢失。
+  const fallback = typeof value === 'string' ? value : raw
+  return { zh: fallback, en: fallback, raw }
+}
+
+/**
+ * 将生物种类 type + tags 翻译为中文，未匹配到的标签保持英文并括号补充。
+ * 返回中英文，方便后续需要保留原文时使用。
+ */
+const mapCreatureType = (
+  typeField?: string | { type: string; tags?: string[] },
+): { zh: string; en: string; tagsZh: string } => {
+  const type = typeof typeField === 'string' ? typeField : typeField?.type ?? '' // 主类
+  const tags = ensureArray((typeField as { tags?: string[] })?.tags) // 子标签（种族/子类）
+
+  const typeKey = typeof type === 'string' ? type.toLowerCase() : '' // 标准化为小写以匹配表项
+  const typeZh = CREATURE_TYPE_EN_TO_ZH[typeKey] ?? type // 未命中则保留英文
+
+  const tagsZhList = tags.map((tag) => {
+    const key = typeof tag === 'string' ? tag.toLowerCase() : '' // 同样转小写
+    return CREATURE_TAG_EN_TO_ZH[key] ?? tag // 未知标签保留英文，避免信息缺失
+  })
+  const tagsZh = tagsZhList.length ? tagsZhList.join('、') : ''
+
+  const zh = tagsZh ? `${typeZh}（${tagsZh}）` : typeZh
+  const en = tags.length ? `${type} (${tags.join(', ')})` : type
+  return { zh, en, tagsZh }
 }
 
 // ----------- 标签转换：{@xxx ...} -> Clash 可读文本 -----------
@@ -321,7 +460,9 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
   const name = monster.name || monster.ENG_name || '未命名生物'
   const sizeRaw = ensureArray(monster.size)[0]
   const size = typeof sizeRaw === 'string' ? sizeRaw : (sizeRaw as string)
-  const type = typeof monster.type === 'string' ? monster.type : monster.type?.type ?? ''
+
+  // 统一翻译生物种类：主类 + tags，方便 Clash 显示中文。
+  const creatureType = mapCreatureType(monster.type)
 
   // AC 可能是数字或对象数组
   const acEntry = ensureArray(monster.ac)[0]
@@ -412,6 +553,9 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
   const initiativeOverride = monster.initiative?.bonus
   const initiative = Number.isFinite(initiativeOverride) ? initiativeOverride! : initDefault
 
+  // 阵营翻译：给 Clash 主要展示中文，同时保留英文字符串写入描述供查验。
+  const alignmentText = mapAlignment(monster.alignment)
+
   // 传奇动作卡片、反应、特性、奖励动作
   const specialAbilities = ensureArray(monster.trait).map((item) => ({
     name: item.name || item.ENG_name || '未命名特性',
@@ -497,14 +641,28 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
       ? '传奇动作：可在其他生物回合结束时使用，每回合最多 3 次（除非条目另有说明）。'
       : ''
 
+  // 额外描述字段：来源 + 生物种类 + 阵营，全部写成中文并在括号保留英文原文。
+  const unitDescParts: string[] = []
+  if (monster.page) unitDescParts.push(`来源：${monster.source ?? '未知来源'} p.${monster.page}`)
+  else if (monster.source) unitDescParts.push(`来源：${monster.source}`)
+
+  const typeDesc = creatureType.zh
+  const typeExtra = creatureType.en && creatureType.en !== creatureType.zh ? `（${creatureType.en}）` : ''
+  unitDescParts.push(`生物种类：${typeDesc}${typeExtra}`)
+
+  const alignExtra = alignmentText.en && alignmentText.en !== alignmentText.zh ? `（${alignmentText.en}）` : ''
+  unitDescParts.push(`阵营：${alignmentText.zh}${alignExtra}`)
+
+  const unitDesc = unitDescParts.join('；')
+
   return {
     id: '',
     tokenId: '',
     dataSlug: monster.source ?? '',
     favorite: false,
     unitName: name,
-    unitDesc: monster.page ? `来源：${monster.source ?? '未知来源'} p.${monster.page}` : monster.source ?? '',
-    unitType: type,
+    unitDesc,
+    unitType: creatureType.zh,
     unitSize: mapSize(size),
     initiative,
     currentHP: maxHP,
@@ -532,7 +690,7 @@ export const convertOne = (monster: FiveEMonster): ClashStatBlock => {
     senses: sensesText,
     skills: skillsText,
     languages: languagesText,
-    alignment: mapAlignment(monster.alignment),
+    alignment: alignmentText.zh,
     speedWalk: (monster.speed ?? {}).walk ?? 0,
     speedFly: (monster.speed ?? {}).fly ?? 0,
     speedClimb: (monster.speed ?? {}).climb ?? 0,
