@@ -167,14 +167,16 @@ const mapAlignment = (value?: string | string[]): string => {
  * - {@hit N} -> +N（Clash 会自动视为 1d20+N）；
  * - {@damage XdY + Z} -> (XdY + Z)（Clash 识别为伤害骰）；
  * - {@dc N} -> 豁免 DC N；
- * - {@condition grappled} -> 去壳保留文字；
+ * - {@condition grappled} -> 去壳保留文字（只取管道前的首字段）；
+ * - {@recharge 5} -> （充能 5-6）或自定义；{@recharge} 默认 5-6；
+ * - {@actSave con}/{@actSaveFail}/{@actSaveSuccess} -> 豁免提示文本；
  * - 其他 {@xxx text} -> 去壳保留 text，保证可读。
  */
 export const convertTagsToClash = (text: string): string => {
   let result = text
 
-  // 攻击标签
-  result = result.replace(/\{@atk ([^}]+)}/gi, (_, grp: string) => {
+  // 攻击标签（兼容 {@atk} 与 5etools 的 {@atkr} 变体）
+  result = result.replace(/\{@atkr?\s+([^}]+)}/gi, (_, grp: string) => {
     const tag = grp.toLowerCase()
     if (tag.includes('mw') && tag.includes('rw')) return '近战或远程武器攻击：'
     if (tag.includes('mw')) return '近战武器攻击：'
@@ -194,8 +196,35 @@ export const convertTagsToClash = (text: string): string => {
   // 豁免 DC
   result = result.replace(/\{@dc ([^}]+)}/gi, (_, grp: string) => `豁免 DC ${grp.trim()}`)
 
+  // 充能标签
+  result = result.replace(/\{@recharge\s*([0-9\-–]*)}/gi, (_, grp: string) => {
+    const val = grp.trim()
+    return val ? `（充能 ${val}）` : '（充能 5-6）'
+  })
+
+  // 主动豁免提示
+  result = result.replace(/\{@actSave\s+([a-z]+)}/gi, (_, stat: string) => {
+    const map: Record<string, string> = {
+      str: '力量豁免',
+      dex: '敏捷豁免',
+      con: '体质豁免',
+      int: '智力豁免',
+      wis: '感知豁免',
+      cha: '魅力豁免',
+    }
+    return map[stat.toLowerCase()] ?? `${stat.toUpperCase()} 豁免`
+  })
+
+  // 豁免结果提示
+  result = result.replace(/\{@actSaveFail}/gi, '豁免失败：')
+  result = result.replace(/\{@actSaveSuccess}/gi, '豁免成功：')
+
   // 状态等：直接保留内部文字
-  result = result.replace(/\{@condition ([^}]+)}/gi, (_, grp: string) => grp.trim())
+  result = result.replace(/\{@condition ([^}]+)}/gi, (_, grp: string) => grp.split('|')[0].trim())
+
+  // 可选规则/掩护/状态类标签：只保留首字段
+  result = result.replace(/\{@variantrule ([^}|]+)[^}]*}/gi, '$1')
+  result = result.replace(/\{@status ([^}|]+)[^}]*}/gi, '$1')
 
   // 兜底：任何 {@xxx content} -> content
   result = result.replace(/\{@[^}\s]+ ([^}]+)}/g, '$1')
