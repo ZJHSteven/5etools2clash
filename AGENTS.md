@@ -1,0 +1,11 @@
+# AGENTS 工作日志与约定（最新）
+
+## 2025-12-04 本次更新
+- 新增 `src/converter.ts`：实现 5etools 怪物 JSON → Clash StatBlock 的通用转换逻辑（字段映射、标签转骰子、宽容解析）。
+- 重写前端界面（`src/App.tsx`、`src/App.css`、`src/index.css`）：提供左右双栏粘贴/转换/复制的简约深色 UI，并内置示例输入。
+
+## 协作约定
+- 所有代码与注释保持中文、教学化，函数头需写明输入/输出/核心思路。
+- 修改或新增文件后务必 `git add` + `git commit`，提交信息建议使用 Conventional Commits。
+- 若再扩展映射（尺寸、类型、标签），优先在 `converter.ts` 内追加表驱动配置，避免散落条件分支。
+- 前端样式已采用深色玻璃风格与 Space Grotesk / Noto Sans SC 字体，后续调整请保持一致的视觉基调。*** End Patch
